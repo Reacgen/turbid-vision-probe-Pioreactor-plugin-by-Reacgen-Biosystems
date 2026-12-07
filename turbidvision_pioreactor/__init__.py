@@ -13,7 +13,7 @@ __plugin_author__ = "Reacgen Biosystems"
 __plugin_summary__ = (
     "Optical density and optional growth modelling from a Reacgen Turbid Vision Probe."
 )
-__plugin_version__ = "0.2.1"
+__plugin_version__ = "0.3.0"
 __plugin_homepage__ = (
     "https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems"
 )

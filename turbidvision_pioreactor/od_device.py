@@ -9,7 +9,7 @@ device or the `auxiliary` device beside the built-in photodiodes:
     auxiliary:
       driver: turbidvision
       options:
-        signals: [measured_reflectance, filtered_reflectance, density]
+        signals: [measured_reflectance, normalized_reflectance, growth_rate, density]
         growth_model: true
 
 Do not run the standalone `turbidvision_probe` job at the same time; both use the
@@ -40,11 +40,14 @@ from .routing import REFLECTANCE_TO_PPM
 DRIVER_NAME = "turbidvision"
 ANGLE = "180"
 
-# Output name -> (channel, scale, calibrated by the probe itself)
+# Output name -> (channel, scale, calibrated by the probe itself).
+# normalized_reflectance and filtered_reflectance are alternatives for channel 2.
 SIGNALS: dict[str, tuple[str, str, bool]] = {
     "measured_reflectance": ("1", "reflectance ppm", False),
+    "normalized_reflectance": ("2", "normalized reflectance", False),
     "filtered_reflectance": ("2", "filtered reflectance", False),
-    "density": ("3", "density g/L", True),
+    "growth_rate": ("3", "growth rate 1/h", True),
+    "density": ("4", "density g/L", True),
 }
 DEFAULT_SIGNALS = ["measured_reflectance"]
 KNOWN_OPTIONS = {"address", "signals", "growth_model"}
@@ -72,6 +75,11 @@ class TurbidVisionODDevice:
         self._channel_names: dict[str, str] = {}
         for name in requested:
             channel, scale, calibrated = SIGNALS[name]
+            if channel in self._channel_names:
+                raise ValueError(
+                    f"turbidvision signals `{self._channel_names[channel]}` and `{name}` share "
+                    f"channel {channel}; choose one."
+                )
             self._outputs[channel] = structs.ODSignal(
                 name=name, angle=ANGLE, scale=scale, calibrated=calibrated
             )
@@ -199,8 +207,12 @@ class TurbidVisionODDevice:
         try:
             if name == "measured_reflectance":
                 return self.probe.read_measured_reflectance() * REFLECTANCE_TO_PPM
+            if name == "normalized_reflectance":
+                return self.probe.read_normalized_reflectance()
             if name == "filtered_reflectance":
                 return self.probe.read_filtered_reflectance()
+            if name == "growth_rate":
+                return self.probe.read_growth_rate()
             if name == "density":
                 return self.probe.read_calibrated_density()
         except (OSError, ProbeError) as error:
