@@ -238,11 +238,18 @@ class Diagnostic:
     occurrences: int
 
 
+def _i2c_pins() -> tuple[int, int]:
+    # Newer Pioreactor releases expose the pins through getters instead of module constants.
+    if hasattr(hardware, "get_scl_pin"):
+        return hardware.get_scl_pin(), hardware.get_sda_pin()
+    return hardware.SCL, hardware.SDA
+
+
 class TurbidVisionProbe:
     """I2C driver for the Turbid Vision Probe."""
 
     def __init__(self, address: int = ODSENSORV2_ADDR) -> None:
-        comm = I2C(hardware.SCL, hardware.SDA)
+        comm = I2C(*_i2c_pins())
         self._dev = I2CDevice(comm, address)
         self.address = address
 

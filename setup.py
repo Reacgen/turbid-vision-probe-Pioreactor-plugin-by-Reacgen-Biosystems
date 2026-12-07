@@ -11,7 +11,7 @@ setup(
     # distribution name and the pioreactor.plugins entry point name have to
     # normalise to the same string or get_plugins() cannot load us at all.
     name="turbidvision-pioreactor",
-    version="0.1.0",
+    version="0.2.1",
     license="MIT",
     license_files=("LICENSE.txt",),
     description="Reacgen Biosystems Turbid Vision Probe support for the Pioreactor.",

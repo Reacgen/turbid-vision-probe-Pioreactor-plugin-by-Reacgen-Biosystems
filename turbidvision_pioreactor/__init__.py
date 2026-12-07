@@ -13,7 +13,7 @@ __plugin_author__ = "Reacgen Biosystems"
 __plugin_summary__ = (
     "Optical density and optional growth modelling from a Reacgen Turbid Vision Probe."
 )
-__plugin_version__ = "0.1.0"
+__plugin_version__ = "0.2.1"
 __plugin_homepage__ = (
     "https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems"
 )
@@ -29,3 +29,12 @@ from .probe import (
     TurbidVisionProbeJob,  # noqa: F401
     click_turbidvision_probe,  # noqa: F401
 )
+
+try:
+    from pioreactor.od_devices import register_od_device
+except ImportError:  # Pioreactor without pluggable OD devices
+    pass
+else:
+    from .od_device import DRIVER_NAME, create_turbidvision_od_device
+
+    register_od_device(DRIVER_NAME, create_turbidvision_od_device)
