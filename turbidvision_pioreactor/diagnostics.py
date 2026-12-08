@@ -43,6 +43,8 @@ DIAGNOSTICS: dict[int, tuple[str, str, str]] = {
     0x0142: ("update.connection_failed", "Update connection failed", "Check Wi-Fi, the update address, and that the sensor's date and time are correct."),
     0x0143: ("update.verify_failed", "Update failed its safety check", "Do not install it. Download a valid, correctly signed update."),
     0x0144: ("update.storage_failed", "Update could not be saved", "Reboot and try again. Contact Reacgen Biosystems if this persists."),
+    0x0160: ("request.pioreactor_controlled", "A Pioreactor controls the probe", "Stop OD reading on the Pioreactor, or release control from the probe dashboard."),
+    0x0161: ("request.growth_session_active", "Not allowed while growth rate is running", "Stop growth rate on the Pioreactor first, then try again."),
     0x0150: ("auth.required", "Requires the probe's admin password", ""),
     0x0151: ("auth.invalid", "Admin password rejected", ""),
     0x1001: ("boot.nvs", "The probe cannot access its saved settings", "Restart and run a health recheck; contact support if it persists."),
@@ -82,6 +84,7 @@ DIAGNOSTICS: dict[int, tuple[str, str, str]] = {
     0x3203: ("storage.reference_save_failed", "The probe could not save a blank, starting value, or calibration point", "Try again and contact support if it persists."),
     0x3204: ("storage.log_write_failed", "Log write failed", "Check that log storage is not full and delete old logs if needed."),
     0x4001: ("network.wifi_disconnected", "Wi-Fi disconnected", "Check credentials and signal strength. Reconnects automatically when the network returns."),
+    0x4002: ("network.pioreactor_session_timeout", "The Pioreactor stopped responding, so the probe stopped measuring", "Check the probe cable and that OD reading is running; it reconnects automatically."),
 }
 
 

@@ -8,7 +8,7 @@ from contextlib import AbstractContextManager
 from typing import Self
 
 from pioreactor.paths import get_dot_pioreactor_path
-from pioreactor.utils import is_pio_job_running, local_persistent_storage
+from pioreactor.utils import local_persistent_storage
 from pioreactor.utils.timing import current_utc_datetime, to_iso_format
 from pioreactor.whoami import get_unit_name
 
@@ -27,7 +27,6 @@ from .odsensorv2 import (
     TurbidVisionProbe,
 )
 
-JOB_NAME = "turbidvision_probe"
 _CACHE_KEY = "network"
 
 
@@ -99,7 +98,9 @@ def save_discovery(discovery: Discovery) -> Discovery:
     return discovery
 
 
-def load_discovery(*, stale: bool = False, message: str | None = None) -> Discovery | None:
+def load_discovery(
+    *, stale: bool = False, message: str | None = None, owned: bool = False
+) -> Discovery | None:
     with local_persistent_storage(DISCOVERY_CACHE_NAME) as cache:
         raw = cache.get(_CACHE_KEY)
     if raw is None:
@@ -110,7 +111,7 @@ def load_discovery(*, stale: bool = False, message: str | None = None) -> Discov
     return Discovery(
         **{
             **record.as_dict(),
-            "job_owned_by_pioreactor": bool(is_pio_job_running(JOB_NAME)),
+            "job_owned_by_pioreactor": owned,
             "stale": stale,
             "message": message or record.message,
         }
@@ -119,9 +120,15 @@ def load_discovery(*, stale: bool = False, message: str | None = None) -> Discov
 
 def refresh_local_probe() -> Discovery:
     """Safely refresh from a hardware-capable service process."""
-    running = bool(is_pio_job_running(JOB_NAME))
-    cached = load_discovery(stale=running, message=BUSY_MESSAGE if running else None)
-    if running:
+    try:
+        # OD reading holds this lock for as long as the probe is attached.
+        with ProbeI2CLock(timeout=0.25):
+            probe = TurbidVisionProbe()
+            if not probe.test_connection():
+                raise OSError("probe did not answer its connection test")
+            net_info = probe.read_net_info()
+    except I2COwnershipError:
+        cached = load_discovery(stale=True, message=BUSY_MESSAGE, owned=True)
         if cached is not None:
             return cached
         return Discovery(
@@ -130,24 +137,6 @@ def refresh_local_probe() -> Discovery:
             i2c_present=False, job_owned_by_pioreactor=True, stale=True,
             message=BUSY_MESSAGE,
         )
-    try:
-        with ProbeI2CLock(timeout=0.25):
-            # Recheck after acquiring the cross-process lock. The job acquires
-            # this same lock before it opens the bus.
-            if is_pio_job_running(JOB_NAME):
-                cached = load_discovery(stale=True, message=BUSY_MESSAGE)
-                if cached is not None:
-                    return cached
-                raise I2COwnershipError(BUSY_MESSAGE)
-            probe = TurbidVisionProbe()
-            if not probe.test_connection():
-                raise OSError("probe did not answer its connection test")
-            net_info = probe.read_net_info()
-    except I2COwnershipError:
-        cached = load_discovery(stale=True, message=BUSY_MESSAGE)
-        if cached is not None:
-            return cached
-        raise
     except Exception as exc:  # noqa: BLE001 - convert all Blinka/GPIO failures to state
         return Discovery(
             unit=str(get_unit_name()), probe_id=None, link="unknown", ip=None,
@@ -191,7 +180,7 @@ def discover_local_probe(*, refresh: bool = False) -> Discovery:
         i2c_present=False, stale=True,
         message=(
             "No Turbid Vision network cache exists yet. Wait for the local discovery "
-            "service or start the Turbid Vision Probe job, then refresh the dashboard map."
+            "service or start OD reading, then refresh the dashboard map."
         ),
     )
 

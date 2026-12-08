@@ -1,0 +1,14 @@
+---
+display_name: Take TVP blank
+job_name: turbidvision_blank
+display: true
+source: turbidvision_pioreactor
+description: >
+  Takes the Turbid Vision Probe's blank. Fill the vial with clear medium and take the blank
+  before starting growth rate; it is refused while growth rate runs. The probe itself is
+  attached automatically when OD reading starts, and its readings appear in the TVP charts.
+  <a href="/api/turbidvision/dashboard"
+  data-turbidvision-unit="@@PIOREACTOR_UNIT@@"
+  onclick="const d=this.closest('[role=dialog]');const h=d&&d.querySelector('b');const all=h&&h.textContent.trim()==='All assigned & active Pioreactors';const m=window.location.pathname.match(/^\/pioreactors\/([^/]+)/);const u=m?decodeURIComponent(m[1]):(!all?this.dataset.turbidvisionUnit:'');this.href='/api/turbidvision/dashboard'+(u?'?unit='+encodeURIComponent(u):'')"
+  target="_blank" rel="noopener">Open probe dashboard &#8599;</a>
+published_settings: []
