@@ -26,6 +26,12 @@ The probe is now the Pioreactor's auxiliary OD device instead of a separate job.
   the Pioreactor log.
 - The probe dashboard's address is written to the OD reading log when the
   probe attaches and when Growth rate starts.
+- Probe diagnostics of error severity are logged as errors; with firmware
+  2.4.4 this includes TVP readings staying below the TVP blank.
+- The TVP blank is cleared only on firmware that reports per-experiment
+  blanks (2.4.3+); older firmware would take a blank instead.
+- Installable by name from PyPI; each GitHub release publishes the wheel to
+  PyPI and attaches it to the release.
 - Removed the standalone `turbidvision_probe` job, its settings, the *Take TVP
   blank* activity, the leader dashboard proxy (lighttpd listeners, sudoers
   entry, discovery and sync timers, dashboard routes), and the clean-up of

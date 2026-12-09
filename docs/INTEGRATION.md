@@ -9,7 +9,7 @@ which to the plugin.
 
 | Part | Owner |
 |---|---|
-| Running a second OD device inside `od_reading`, publishing `od_reading/aux_od1..4` and `aux_ods`, isolating its failures, forwarding Growth rate start/stop/clear-cache and action commands to it | Pioreactor (auxiliary OD device support) |
+| Running a second OD device inside `od_reading`, publishing `od_reading/aux_od1..4` and `aux_ods`, isolating its failures, forwarding Growth rate start/stop/clear-cache to it, calling its blank hooks from `od_blank` | Pioreactor (auxiliary OD device support) |
 | `AuxODReading` payload: an `ODReading` plus `source` (driver) and `signal` (output name) | Pioreactor |
 | Chart features: `channels` filter, `partition_by_sensor`, overlays, overlay files from plugins, time-series sources registered by plugins | Pioreactor |
 | The probe driver, detection, sessions, references, blank, calibration staging, diagnostics | Plugin |
@@ -56,6 +56,11 @@ the Eye-spy. A recovered probe is logged as recovered.
 | 1 | `density` | Unfiltered calibrated density in the calibration's unit, from the first reading, when a calibration is active (`calibrated: 1`) |
 | 2 | `normalized_filtered` | Filtered value divided by its value at the reference. Uncalibrated: filtered reflectance ÷ reference reflectance. Calibrated: filtered density ÷ the reference converted through the active calibration. Only while Growth rate runs and the reference is ready |
 | 3 | `growth_rate` | Specific growth rate in 1/h from the probe's filter. `calibrated: 1` on a density basis, `0` on a relative basis. Only while Growth rate runs |
+
+The probe's own dashboard plots the same channel 2 and 3 values (*Growth Model
+Normalized*, *Growth Rate μ (relative)*) and records them in its device log
+(`normalized_filtered`, `reflectance_trend_per_h`) since firmware 2.4.3,
+whenever its growth model runs.
 
 All signals use angle 180. Rows are written to `aux_od_readings` with the
 channel, `calibrated`, `source` and `signal`. The TVP Optical Density chart

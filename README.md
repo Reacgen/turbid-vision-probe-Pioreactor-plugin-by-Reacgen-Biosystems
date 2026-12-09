@@ -41,7 +41,18 @@ The wheel has no extra runtime dependencies.
 
 ## Installation
 
-Copy the wheel to the leader and install it on every unit that has a probe:
+Install it on every unit that has a probe. From the Pioreactor UI's
+**Plugins** page, or from the leader's command line:
+
+```bash
+pios plugins install turbidvision-pioreactor
+```
+
+This installs the latest release from PyPI. Without internet access, download
+the wheel attached to the
+[GitHub release](https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems/releases),
+copy it to the leader and install it from the file (or from a USB drive on the
+Plugins page):
 
 ```bash
 pios plugins install turbidvision-pioreactor \
@@ -71,10 +82,14 @@ To turn detection off on a unit, add `auxiliary: none` to its `od.yaml`.
 | **TVP Optical Density** chart | Measured reflectance in ppm. With a calibration active: the probe's unfiltered calibrated density, labelled with the calibration's unit |
 | **Normalized optical density** chart, orange dashed `pio (TVP)` | Filtered TVP value divided by its value at the experiment's reference. Only while Growth rate runs |
 | **Implied growth rate** chart, orange dashed `pio (TVP)` | TVP growth rate in 1/h, relative when uncalibrated. Only while Growth rate runs |
-| Logs | Probe attach, the probe dashboard's address, calibration in use, reference capture or reuse, and probe diagnostics |
+| Logs | Probe attach, the probe dashboard's address, calibration in use, reference capture or reuse, blank results, and probe diagnostics (errors, such as readings below the blank, at ERROR level) |
 
 Nothing acts on TVP data: dosing, turbidostat and the Pioreactor growth rate
 use the Eye-spy only.
+
+The probe's own dashboard can plot the same values on its Plotting page
+(*Growth Model Normalized* and *Growth Rate μ (relative)*), and its device log
+records them, in Pioreactor mode or not, whenever its growth model runs.
 
 ## Calibrating the probe
 
@@ -151,8 +166,9 @@ says so: join the probe's Wi-Fi setup hotspot to connect it.
 ## Operating limits
 
 - One probe per unit.
-- The probe keeps one stored reference. Returning to an earlier experiment
-  captures a new one.
+- The probe keeps one stored reference and one stored Pioreactor blank.
+  Returning to an earlier experiment captures a new reference and starts
+  without a TVP blank.
 - TVP rows are timestamped when the Pioreactor reads them, up to one read
   interval after the probe measured.
 - Multi-unit, multi-probe operation is implemented but not yet bench-tested.
@@ -166,8 +182,16 @@ pios plugins uninstall turbidvision-pioreactor
 ```
 
 This removes the chart, overlays and export. The `aux_od_readings` table and
-its data are kept.
-OD reading then runs the Eye-spy only.
+its data are kept. OD reading then runs the Eye-spy only.
+
+## Releasing
+
+Pushes to `main` and pull requests build the wheel and check that every asset
+is packaged. To release, set the version in `setup.py` and
+`turbidvision_pioreactor/__init__.py`, add it to the changelog, merge to
+`main`, then publish a GitHub release tagged `v<version>`. The release workflow
+publishes to PyPI through a trusted publisher (GitHub environment `pypi`) and
+attaches the wheel and source archive to the release.
 
 ## License
 
