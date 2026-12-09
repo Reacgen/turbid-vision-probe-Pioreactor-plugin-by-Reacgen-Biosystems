@@ -41,23 +41,18 @@ The wheel has no extra runtime dependencies.
 
 ## Installation
 
-Install it on every unit that has a probe. From the Pioreactor UI's
-**Plugins** page, or from the leader's command line:
-
-```bash
-pios plugins install turbidvision-pioreactor
-```
-
-This installs the latest release from PyPI. Without internet access, download
-the wheel attached to the
-[GitHub release](https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems/releases),
-copy it to the leader and install it from the file (or from a USB drive on the
-Plugins page):
+Each [GitHub release](https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems/releases)
+has the plugin's wheel attached. Install it on every unit that has a probe
+from the leader's command line:
 
 ```bash
 pios plugins install turbidvision-pioreactor \
-  --source /path/to/turbidvision_pioreactor-0.6.0-py3-none-any.whl
+  --source https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems/releases/download/v0.6.0/turbidvision_pioreactor-0.6.0-py3-none-any.whl
 ```
+
+Without internet access, download the wheel, copy it to the leader and give
+its path to `--source` instead, or install it from a USB drive on the
+Pioreactor UI's **Plugins** page.
 
 For a single unit, run `pio plugins install` with the same arguments on that
 unit.
@@ -183,15 +178,6 @@ pios plugins uninstall turbidvision-pioreactor
 
 This removes the chart, overlays and export. The `aux_od_readings` table and
 its data are kept. OD reading then runs the Eye-spy only.
-
-## Releasing
-
-Pushes to `main` and pull requests build the wheel and check that every asset
-is packaged. To release, set the version in `setup.py` and
-`turbidvision_pioreactor/__init__.py`, add it to the changelog, merge to
-`main`, then publish a GitHub release tagged `v<version>`. The release workflow
-publishes to PyPI through a trusted publisher (GitHub environment `pypi`) and
-attaches the wheel and source archive to the release.
 
 ## License
 

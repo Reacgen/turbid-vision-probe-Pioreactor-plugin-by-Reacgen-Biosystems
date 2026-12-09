@@ -30,8 +30,7 @@ The probe is now the Pioreactor's auxiliary OD device instead of a separate job.
   2.4.4 this includes TVP readings staying below the TVP blank.
 - The TVP blank is cleared only on firmware that reports per-experiment
   blanks (2.4.3+); older firmware would take a blank instead.
-- Installable by name from PyPI; each GitHub release publishes the wheel to
-  PyPI and attaches it to the release.
+- Installed from the wheel attached to each GitHub release.
 - Removed the standalone `turbidvision_probe` job, its settings, the *Take TVP
   blank* activity, the leader dashboard proxy (lighttpd listeners, sudoers
   entry, discovery and sync timers, dashboard routes), and the clean-up of
