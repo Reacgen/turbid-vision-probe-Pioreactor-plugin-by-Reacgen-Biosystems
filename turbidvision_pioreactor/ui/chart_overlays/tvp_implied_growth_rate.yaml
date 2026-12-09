@@ -1,0 +1,7 @@
+chart_key: implied_growth_rate
+label: TVP
+color: "#D17703"
+data_source: aux_od_readings
+channels: [3]
+mqtt_topic: od_reading/aux_od3
+payload_key: od

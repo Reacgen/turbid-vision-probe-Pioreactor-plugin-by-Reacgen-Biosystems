@@ -43,6 +43,11 @@ DIAGNOSTICS: dict[int, tuple[str, str, str]] = {
     0x0142: ("update.connection_failed", "Update connection failed", "Check Wi-Fi, the update address, and that the sensor's date and time are correct."),
     0x0143: ("update.verify_failed", "Update failed its safety check", "Do not install it. Download a valid, correctly signed update."),
     0x0144: ("update.storage_failed", "Update could not be saved", "Reboot and try again. Contact Reacgen Biosystems if this persists."),
+    0x0160: ("request.pioreactor_controlled", "A Pioreactor controls the probe", "Stop OD reading on the Pioreactor, or unpair it on the probe dashboard's System page."),
+    0x0161: ("request.growth_session_active", "Not allowed while growth rate is running", "Stop growth rate on the Pioreactor first, then try again."),
+    0x0162: ("request.pioreactor_paired", "The Pioreactor manages the probe's calibrations, blank, growth reference and growth model while paired", "Use the Pioreactor, or unpair on the probe dashboard's System page."),
+    0x0163: ("request.pioreactor_reference_set", "This experiment already has a TVP growth reference, so its TVP blank cannot change", "Clear the growth-rate cache, then take the blank again."),
+    0x0164: ("request.blank_with_calibration", "A TVP blank cannot be combined with a TVP calibration", "Remove the active TVP calibration before taking a blank."),
     0x0150: ("auth.required", "Requires the probe's admin password", ""),
     0x0151: ("auth.invalid", "Admin password rejected", ""),
     0x1001: ("boot.nvs", "The probe cannot access its saved settings", "Restart and run a health recheck; contact support if it persists."),
@@ -71,6 +76,9 @@ DIAGNOSTICS: dict[int, tuple[str, str, str]] = {
     0x2008: ("measurement.detector_temperature_unavailable", "Detector temperature unavailable", "Check the probe cable is fully seated. This clears itself when a good reading returns."),
     0x2009: ("measurement.filter_init_failed", "The probe's growth model could not start with the current calibration and starting values", "Check the active calibration and references, then restart."),
     0x200A: ("optics.target_unreachable", "Laser cannot reach target power", "Lower the target power, let the sensor cool, and check the optical path is not obstructed."),
+    0x200C: ("measurement.calibration_extrapolated", "TVP reading is outside the range of the active calibration's standards, so its density is extrapolated", "Add standards covering this range to the TVP calibration. This clears when readings return inside the range."),
+    0x200D: ("measurement.reference_extrapolated", "TVP growth reference is outside the range of the active calibration's standards, so TVP normalized OD uses an extrapolated density and may be missing", "Add standards covering the reference to the TVP calibration, or start a new experiment for a new reference."),
+    0x200E: ("measurement.below_blank", "TVP readings have stayed below the TVP blank, so TVP normalized OD and the relative growth rate are not meaningful", "Clear the TVP blank and take it again on clear medium before Growth rate starts."),
     0x200B: ("optics.laser_enable_failed", "Laser did not switch on", "If the probe is out, install it and try again. Contact Reacgen Biosystems if the laser stays off with the probe fitted."),
     0x3001: ("safety.optical_power_limit", "Optical safety shutdown", "Keep the laser off. Contact Reacgen Biosystems to service the optical path; run a health recheck once serviced."),
     0x3002: ("safety.probe_removed", "Probe not installed", "Install the probe, then start the job again. The sensor rechecks the probe the next time the laser is switched on."),
@@ -82,6 +90,7 @@ DIAGNOSTICS: dict[int, tuple[str, str, str]] = {
     0x3203: ("storage.reference_save_failed", "The probe could not save a blank, starting value, or calibration point", "Try again and contact support if it persists."),
     0x3204: ("storage.log_write_failed", "Log write failed", "Check that log storage is not full and delete old logs if needed."),
     0x4001: ("network.wifi_disconnected", "Wi-Fi disconnected", "Check credentials and signal strength. Reconnects automatically when the network returns."),
+    0x4002: ("network.pioreactor_session_timeout", "The Pioreactor stopped responding, so the probe stopped measuring", "Check the probe cable and that OD reading is running; it reconnects automatically."),
 }
 
 

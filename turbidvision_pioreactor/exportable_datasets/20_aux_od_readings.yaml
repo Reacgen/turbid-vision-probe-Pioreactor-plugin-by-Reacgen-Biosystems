@@ -1,0 +1,26 @@
+dataset_name: aux_od_readings
+default_order_by: timestamp
+description: This dataset includes a time series of Turbid Vision Probe readings, sampled alongside
+  the Pioreactor's own OD readings. Pioreactor does not calibrate these values.
+display_name: Turbid Vision Probe readings
+has_experiment: true
+has_unit: true
+source: app
+table: aux_od_readings
+timestamp_columns:
+- timestamp
+column_descriptions:
+  experiment: Experiment name.
+  pioreactor_unit: Pioreactor unit name.
+  timestamp: UTC timestamp for the auxiliary OD reading.
+  timestamp_localtime: Local-time rendering of timestamp.
+  hours_since_experiment_started: Hours from experiment start to timestamp.
+  od_reading: Value reported by the auxiliary device for this signal, in the device's own units.
+  angle: Observation angle of the signal, in degrees.
+  channel: Auxiliary device output channel number.
+  calibrated: 1 if the device converted this value itself (for example, a probe-calibrated density), else 0.
+  source: Driver name of the auxiliary device.
+  signal: Name of the device output, for example measured_reflectance.
+column_units:
+  hours_since_experiment_started: h
+  angle: degrees

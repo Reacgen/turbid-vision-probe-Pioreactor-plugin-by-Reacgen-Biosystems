@@ -3,7 +3,7 @@
 
 Address 0x69, 400 kHz, little-endian floats. The authoritative interface
 reference is ``user_guides/i2c.md`` in the ODSensorV2 repo; this file requires
-firmware **2.2.0** (probe API 2.0).
+firmware with Pioreactor mode (**2.3.0** or newer, probe API 2.1).
 
 Transaction shape: write the register address, then read with a repeated START.
 Every response is ``[result byte][payload...]``.
@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import math
 import struct
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from time import monotonic, sleep
+from typing import Self
 
 from adafruit_bus_device.i2c_device import I2CDevice
 from busio import I2C  # type: ignore
 from pioreactor import hardware
+from pioreactor.paths import get_dot_pioreactor_path
 
 from .diagnostics import describe
 
@@ -41,67 +44,88 @@ RESP_NO_ADDRESS = 0x03
 
 # --- Read registers ---
 REG_PROTOCOL_VERSION = 0x00
-REG_MEASURED_REFLECTANCE = 0x10
-REG_NORMALIZED_REFLECTANCE = 0x11
-REG_CALIBRATED_DENSITY = 0x12  # unfiltered density observation (g/L)
-REG_GROWTH_RATE = 0x13  # UKF mu, 1/h on density
-REG_LASER_POWER_MW = 0x14
-# 0x15 (filtered_reflectance) is NOT deleted, despite what older integration
-# notes claim. It carries UKF-smoothed reflectance for the *uncalibrated*
-# fallback, and is NaN whenever a calibration is active.
-REG_FILTERED_REFLECTANCE = 0x15
-REG_FILTERED_CALIBRATED_DENSITY = 0x16  # UKF-filtered density (g/L)
-REG_FILTERED_CALIBRATED_GROWTH_RATE = 0x17  # g/L/h
-REG_CALIBRATED_ABSOLUTE_GROWTH_RATE = 0x18  # g/L/h, unfiltered
 REG_READING_QUALITY = 0x19
 REG_STATUS = 0x20
 REG_HEALTH_SUMMARY = 0x21
 REG_DIAGNOSTIC_CURSOR = 0x22
 REG_DIAGNOSTIC_RECORD = 0x23
-REG_HEALTH_RECHECK = 0x24
-REG_SELFTEST_RESULTS = 0x25
 REG_STATUS_EXT = 0x26
-REG_NET_INFO = 0x27  # firmware 2.2.0+
-REG_INITIAL_REFLECTANCE = 0x28  # firmware 2.2.0+
-REG_INITIAL_DENSITY = 0x29  # firmware 2.2.0+
-REG_READING_NUMBER = 0x30
+REG_NET_INFO = 0x27
 REG_COMMAND_RESULT = 0x41
+REG_PIO_CAPABILITIES = 0x70
+REG_PIO_SESSION_INFO = 0x72
+REG_PIO_BLOCK = 0x73
+REG_PIO_REFERENCE_STATE = 0x77
+REG_PIO_CAL_MEASUREMENT = 0x7B
+REG_PIO_CAL_STATE = 0x7C
 
 # --- Write registers ---
 REG_CONTROL = 0x40
-REG_LASER_POWER = 0x50
-REG_INITIAL_REFLECTANCE_SET = 0x52
+REG_PIO_OPEN = 0x71
+REG_PIO_HEARTBEAT = 0x74
+REG_PIO_CLOSE = 0x75
+REG_PIO_REFERENCE = 0x76
+REG_PIO_BLANK = 0x78
+REG_PIO_CAL_STAGE = 0x79
+REG_PIO_CAL_MEASURE = 0x7A
 
-# --- Control commands (written to REG_CONTROL) ---
-CMD_START = 0x01
-CMD_STOP = 0x02
-CMD_BLANK = 0x03
-CMD_CAL_READ = 0x04
-CMD_DEACTIVATE_LASER = 0x05  # stops the constant-power controller AND the laser
-CMD_ERASE_INITIAL = 0x06
-CMD_HEALTH_RECHECK = 0x07
-CMD_ENABLE_UKF = 0x08
-CMD_DISABLE_UKF = 0x09  # probe firmware 2.2.0+
-CMD_ENABLE_INITIAL_CAPTURE = 0x0A  # probe firmware 2.2.0+
-CMD_DISABLE_INITIAL_CAPTURE = 0x0B  # probe firmware 2.2.0+
+# --- Pioreactor mode ---
+PIO_PROTO_MAJOR = 1
+PIO_UNIT_NAME_MAX = 16
+PIO_REF_BEGIN = 1
+PIO_REF_END = 2
+PIO_REF_CLEAR = 3
+PIO_FEATURE_CALIBRATION = 1 << 4
+PIO_FEATURE_EXPERIMENT_BLANK = 1 << 6
+
+PIO_CAL_OP_BEGIN = 1
+PIO_CAL_OP_POINT = 2
+PIO_CAL_OP_UNCALIBRATED = 3
+PIO_CAL_OP_CLEAR = 4
+PIO_CAL_OP_COMMIT = 5
+PIO_CAL_NAME_MAX = 23
+PIO_CAL_MAX_POINTS = 40
+PIO_CAL_MAX_SAMPLES = 30
+
+CAL_APPLY_NONE = 0
+CAL_APPLY_KEPT = 1
+CAL_APPLY_SELECTED = 2
+CAL_APPLY_IMPORTED = 3
+CAL_APPLY_DEACTIVATED = 4
+CAL_APPLY_FAILED = 5
+
+CALIBRATION_UNITS = {0: "g/L", 1: "OD600", 2: "FNU", 3: "NTU"}
+
+# Pioreactor block flags (register 0x73)
+PIO_FLAG_CALIBRATED = 1 << 0
+PIO_FLAG_HAS_BLANK = 1 << 1
+PIO_FLAG_REFERENCE_READY = 1 << 2
+PIO_FLAG_GROWTH_ACTIVE = 1 << 3
+PIO_FLAG_GROWTH_MODEL_LIVE = 1 << 4
+PIO_FLAG_BLANK_PENDING = 1 << 5
+PIO_FLAG_JOB_RUNNING = 1 << 6
+PIO_FLAG_SESSION_ACTIVE = 1 << 7
+
+# Growth-rate basis (register 0x73)
+BASIS_NONE = 0
+BASIS_DENSITY = 1
+BASIS_RELATIVE = 2
+
+# Reference state (register 0x77)
+REFERENCE_NONE = 0
+REFERENCE_CAPTURING = 1
+REFERENCE_READY = 2
 
 # Used only in error messages. Keep these as verb phrases so command failures
 # read as plain-language actions instead of exposing protocol command numbers.
 COMMAND_NAMES = {
-    CMD_START: "start its measurement job",
-    CMD_STOP: "stop its measurement job",
-    CMD_BLANK: "take a blank",
-    CMD_CAL_READ: "take a calibration reading",
-    CMD_DEACTIVATE_LASER: "deactivate the laser",
-    CMD_ERASE_INITIAL: "erase the starting value",
-    CMD_HEALTH_RECHECK: "recheck its health",
-    CMD_ENABLE_UKF: "enable its growth model",
-    CMD_DISABLE_UKF: "disable its growth model",
-    CMD_ENABLE_INITIAL_CAPTURE: "enable starting-value capture",
-    CMD_DISABLE_INITIAL_CAPTURE: "disable starting-value capture",
-    REG_INITIAL_REFLECTANCE_SET: "restore the experiment's starting value",
+    REG_PIO_OPEN: "start measuring for this Pioreactor",
+    REG_PIO_CLOSE: "end the Pioreactor session",
+    REG_PIO_REFERENCE: "update its growth-rate reference",
+    REG_PIO_BLANK: "take a blank",
+    REG_PIO_CAL_STAGE: "accept the calibration",
+    REG_PIO_CAL_MEASURE: "measure the standard",
 }
-
 # --- Status flags (register 0x20). Eight bits, not six. ---
 STATUS_JOB_RUNNING = 1 << 0
 STATUS_HAS_BLANK = 1 << 1
@@ -114,12 +138,6 @@ STATUS_CALIBRATED = 1 << 7  # usable LUT present, so 0x12 is meaningful
 
 # --- Extended status (register 0x26) ---
 STATUS_EXT_JOB_STOPPED_BY_FAULT = 1 << 0
-# The growth model is OFF by default on the probe, and while it is off every
-# filtered register reads NaN -- identical to "still converging". Before firmware
-# 2.2.0 there was no way to tell those apart over I2C at all, so this bit reads 0
-# on older firmware and callers must treat that as "unknown", not "off".
-STATUS_EXT_UKF_ENABLED = 1 << 1  # probe firmware 2.2.0+
-STATUS_EXT_INITIAL_CAPTURE_ENABLED = 1 << 2  # probe firmware 2.2.0+
 
 # --- Network link states (register 0x27) ---
 LINK_DOWN = 0
@@ -142,28 +160,61 @@ PHASE_NAMES = {
     PHASE_COMPLETE: "complete",
 }
 
-# How long to wait for the probe's own verdict on a command.
-#
-# These must EXCEED the firmware's internal budget for the same command, or the
-# client gives up exactly when the probe might still be finishing and we never
-# see the probe's own result -- turning a specific diagnostic into a generic
-# client-side timeout, which is the failure mode the 0x41 latch exists to avoid.
-#
-# od_job_stop() waits up to 10 s for the reading task to exit and only then
-# returns 0x0113 job.stop_timeout (od_reading_job.c:1364). A 10 s client timeout
-# races that exactly, so STOP gets headroom. Everything else is prompt.
+# How long to wait for the probe's own verdict on a command. These exceed the
+# probe's internal budget for the same operation, so its own diagnostic is seen
+# rather than a client-side timeout.
 DEFAULT_COMMAND_TIMEOUT = 10.0
 STOP_COMMAND_TIMEOUT = 20.0
-# After the probe reports 0x0113, how long to keep checking whether it stopped
-# anyway. It took about a second on the bench; this is generous.
-STOP_CONFIRM_SECONDS = 15.0
-
-# The one diagnostic we second-guess. See stop_job().
-DIAG_JOB_STOP_TIMEOUT = 0x0113
+# Opening may first stop a job started from another interface, then start one.
+SESSION_OPEN_TIMEOUT = 35.0
+# Reference ops and the blank are applied on the probe's next reading; the first
+# reading of a freshly started job can take most of 20 s, and a blank also takes a
+# fresh ambient measurement.
+NEXT_READING_TIMEOUT = 60.0
 
 
 class ProbeError(Exception):
     """The probe answered, but not with what was asked for."""
+
+
+class I2COwnershipError(RuntimeError):
+    """Another process currently owns the Turbid Vision I2C session."""
+
+
+class ProbeI2CLock(AbstractContextManager["ProbeI2CLock"]):
+    """An advisory inter-process lock shared by every process that talks to the probe."""
+
+    def __init__(self, timeout: float = 0.0) -> None:
+        self.timeout = timeout
+        self._handle = None
+
+    def __enter__(self) -> Self:
+        import fcntl
+
+        path = get_dot_pioreactor_path() / "turbidvision_probe_i2c.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = path.open("a+")
+        deadline = monotonic() + self.timeout
+        while True:
+            try:
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    self._handle.close()
+                    self._handle = None
+                    raise I2COwnershipError(
+                        "Another task is communicating with the Turbid Vision Probe."
+                    ) from None
+                sleep(0.05)
+
+    def __exit__(self, *args: object) -> None:
+        if self._handle is not None:
+            import fcntl
+
+            fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+            self._handle.close()
+            self._handle = None
 
 
 class ProbeCommandError(ProbeError):
@@ -238,11 +289,91 @@ class Diagnostic:
     occurrences: int
 
 
+@dataclass
+class PioBlock:
+    reading_number: int
+    quality: int
+    flags: int
+    growth_basis: int
+    calibration_unit: int
+    diagnostic_code: int
+    raw_ppm: float
+    density: float
+    normalized_filtered: float
+    growth_rate: float
+    age_ms: int
+
+    @property
+    def session_active(self) -> bool:
+        return bool(self.flags & PIO_FLAG_SESSION_ACTIVE)
+
+    @property
+    def calibrated(self) -> bool:
+        return bool(self.flags & PIO_FLAG_CALIBRATED)
+
+    @property
+    def job_running(self) -> bool:
+        return bool(self.flags & PIO_FLAG_JOB_RUNNING)
+
+    @property
+    def reference_ready(self) -> bool:
+        return bool(self.flags & PIO_FLAG_REFERENCE_READY)
+
+    @property
+    def growth_active(self) -> bool:
+        return bool(self.flags & PIO_FLAG_GROWTH_ACTIVE)
+
+    @property
+    def growth_model_live(self) -> bool:
+        return bool(self.flags & PIO_FLAG_GROWTH_MODEL_LIVE)
+
+    @property
+    def usable(self) -> bool:
+        return self.quality in (QUALITY_VALID, QUALITY_DEGRADED)
+
+
+@dataclass
+class ReferenceState:
+    state: int
+    experiment_hash: int
+    value: float
+    capture_done: int
+    capture_total: int
+
+
+@dataclass
+class CalibrationState:
+    active_id: int
+    unit: int
+    num_points: int
+    usable: bool
+    host_managed: bool
+    fingerprint: int
+    last_apply: int
+    apply_code: int
+    name: str
+
+    @property
+    def calibrated(self) -> bool:
+        return self.active_id != 0xFF and self.usable
+
+    @property
+    def unit_label(self) -> str:
+        return CALIBRATION_UNITS.get(self.unit, "custom")
+
+
+def _i2c_pins() -> tuple[int, int]:
+    # Newer Pioreactor releases expose the pins through getters instead of module constants.
+    if hasattr(hardware, "get_scl_pin"):
+        return hardware.get_scl_pin(), hardware.get_sda_pin()
+    return hardware.SCL, hardware.SDA
+
+
 class TurbidVisionProbe:
     """I2C driver for the Turbid Vision Probe."""
 
     def __init__(self, address: int = ODSENSORV2_ADDR) -> None:
-        comm = I2C(hardware.SCL, hardware.SDA)
+        comm = I2C(*_i2c_pins())
         self._dev = I2CDevice(comm, address)
         self.address = address
 
@@ -478,158 +609,173 @@ class TurbidVisionProbe:
         self.send_command(cmd)
         return self._wait_for_command_result(cmd, previous.sequence, timeout)
 
-    def start_job(self, timeout: float = DEFAULT_COMMAND_TIMEOUT) -> CommandResult:
-        return self.send_command_and_confirm(CMD_START, timeout)
-
-    def stop_job(self, timeout: float = STOP_COMMAND_TIMEOUT) -> CommandResult:
-        """Stop the probe's measurement job.
-
-        Treats the probe's own ``0x0113 job.stop_timeout`` as provisional. That
-        code means "I gave up waiting", not "the job is still running": a stop
-        requested during start-up initialisation -- before the first reading,
-        roughly the first 18 s -- reliably exceeds the firmware's internal 10 s
-        wait and then completes about a second later anyway. Measured on the
-        bench: clean 0.1-0.6 s stops once readings are flowing, and a 10 s
-        "failure" followed by an actual stop when the job had produced none.
-
-        Reporting that as a failure would be wrong twice over -- the job did
-        stop, and the diagnostic's recovery text tells the user to reboot the
-        sensor. So confirm against the status bit before believing it.
-        """
-        try:
-            return self.send_command_and_confirm(CMD_STOP, timeout)
-        except ProbeCommandError as e:
-            if e.code != DIAG_JOB_STOP_TIMEOUT:
-                raise
-            deadline = monotonic() + STOP_CONFIRM_SECONDS
-            while monotonic() < deadline:
-                sleep(0.5)
-                try:
-                    if not (self.read_status() & STATUS_JOB_RUNNING):
-                        # It stopped after all.
-                        return CommandResult(0, CMD_STOP, PHASE_COMPLETE, 0, 0)
-                except (OSError, ProbeError):
-                    continue
-            raise
-
-    def enable_growth_model(self, timeout: float = DEFAULT_COMMAND_TIMEOUT) -> CommandResult:
-        """Turn the probe's UKF on. The probe's job must be stopped."""
-        return self.send_command_and_confirm(CMD_ENABLE_UKF, timeout)
-
-    def disable_growth_model(self, timeout: float = DEFAULT_COMMAND_TIMEOUT) -> CommandResult:
-        """Turn the probe's UKF off. The probe's job must be stopped.
-
-        Needs probe firmware 2.2.0+; older firmware refuses with
-        ``0x0106 request.not_supported`` and can only be switched off from the
-        probe's dashboard or USB console.
-        """
-        return self.send_command_and_confirm(CMD_DISABLE_UKF, timeout)
-
-    def growth_model_enabled(self) -> bool:
-        """Is the probe's growth model (UKF) on? Register 0x26 bit 1.
-
-        A **set** bit is conclusive. A **clear** bit means either "off" or "this
-        probe's firmware predates 2.2.0 and cannot report it" -- the bit reads 0
-        in both cases and nothing on the I2C bus distinguishes them. That
-        ambiguity costs nothing in practice: the fix is the same either way,
-        because enabling an already-enabled growth model just re-saves the
-        setting. Word user-facing messages to cover both readings.
-        """
-        return bool(self.read_status_ext() & STATUS_EXT_UKF_ENABLED)
-
-    def set_growth_model(self, enabled: bool) -> None:
-        command = CMD_ENABLE_UKF if enabled else CMD_DISABLE_UKF
-        self.send_command_and_confirm(command)
-        if self.growth_model_enabled() != enabled:
-            raise ProbeError(
-                "The probe did not keep the requested growth-model setting "
-                f"({'on' if enabled else 'off'}). Check probe firmware compatibility "
-                "and try again."
-            )
-
-    def initial_capture_enabled(self) -> bool:
-        return bool(self.read_status_ext() & STATUS_EXT_INITIAL_CAPTURE_ENABLED)
-
-    def set_initial_capture(self, enabled: bool) -> None:
-        command = CMD_ENABLE_INITIAL_CAPTURE if enabled else CMD_DISABLE_INITIAL_CAPTURE
-        self.send_command_and_confirm(command)
-        if self.initial_capture_enabled() != enabled:
-            raise ProbeError(
-                "The probe did not keep the requested starting-value capture setting "
-                f"({'on' if enabled else 'off'}). Check probe firmware compatibility "
-                "and try again."
-            )
-
-    def erase_initial(self) -> None:
-        self.send_command_and_confirm(CMD_ERASE_INITIAL)
-        if self.read_status() & STATUS_HAS_INITIAL:
-            raise ProbeError(
-                "The probe could not clear its previous starting value. No new value "
-                "was captured; restart the probe and try again or contact support."
-            )
-
-    def read_initial_reflectance(self) -> float:
-        return self._read_float(REG_INITIAL_REFLECTANCE)
-
-    def read_initial_density(self) -> float:
-        return self._read_float(REG_INITIAL_DENSITY)
-
-    def set_initial_reflectance(self, value: float) -> None:
-        if not math.isfinite(value) or value <= 0.0:
-            raise ValueError(
-                "The saved starting reflectance is invalid and cannot be restored. "
-                "Reset this experiment's starting value."
-            )
-        previous = self.read_command_result()
-        self._write(bytes([REG_INITIAL_REFLECTANCE_SET]) + struct.pack("<f", value))
-        self._wait_for_command_result(REG_INITIAL_REFLECTANCE_SET, previous.sequence)
-        restored = self.read_initial_reflectance()
-        if not math.isclose(restored, value, rel_tol=1e-6, abs_tol=1e-9):
-            raise ProbeError(
-                "The probe did not correctly restore this experiment's saved starting "
-                f"value. Expected {value}; read back {restored}. Restart the probe "
-                "and try again or contact support."
-            )
-
-    def set_laser_power(self, power_pct: float) -> None:
-        self._write(bytes([REG_LASER_POWER]) + struct.pack("<f", power_pct))
-
     # ------------------------------------------------------------------
-    # measurements
+    # Pioreactor mode
     # ------------------------------------------------------------------
 
-    def read_reading_number(self) -> int:
-        result, data = self._read(REG_READING_NUMBER, 4)
+    def pio_capabilities(self) -> tuple[int, int, int] | None:
+        """(protocol major, minor, feature bits), or None if the firmware has no Pioreactor mode."""
+        result, data = self._read(REG_PIO_CAPABILITIES, 4)
+        if result == RESP_UNKNOWN_REGISTER:
+            return None
         if result != RESP_OK:
             raise ProbeError(
-                "The probe could not identify the current measurement "
-                f"(support code 0x{result:02X}). This update was skipped."
+                f"The probe could not report its Pioreactor features (support code 0x{result:02X})."
             )
-        return struct.unpack("<I", data)[0]
+        return data[0], data[1], struct.unpack("<H", data[2:4])[0]
 
-    def read_measured_reflectance(self) -> float:
-        return self._read_float(REG_MEASURED_REFLECTANCE)
+    def _write_and_confirm(
+        self, reg: int, payload: bytes, timeout: float = DEFAULT_COMMAND_TIMEOUT
+    ) -> CommandResult:
+        previous = self.read_command_result()
+        self._write(bytes([reg]) + payload)
+        return self._wait_for_command_result(reg, previous.sequence, timeout)
 
-    def read_normalized_reflectance(self) -> float:
-        return self._read_float(REG_NORMALIZED_REFLECTANCE)
+    def open_session(
+        self, unit: str, experiment_hash: int, timeout_s: int = 0, wait: float = SESSION_OPEN_TIMEOUT
+    ) -> CommandResult:
+        """Open (or reopen) a Pioreactor session; the probe starts measuring in Pioreactor mode."""
+        name = "".join(c for c in unit if 32 <= ord(c) < 127)[:PIO_UNIT_NAME_MAX].encode("ascii")
+        payload = (
+            b"PIO"
+            + bytes([PIO_PROTO_MAJOR])
+            + struct.pack("<HI", timeout_s, experiment_hash & 0xFFFFFFFF)
+            + name
+        )
+        return self._write_and_confirm(REG_PIO_OPEN, payload, wait)
 
-    def read_calibrated_density(self) -> float:
-        return self._read_float(REG_CALIBRATED_DENSITY)
+    def heartbeat(self) -> None:
+        self._write(bytes([REG_PIO_HEARTBEAT, 0x01]))
 
-    def read_growth_rate(self) -> float:
-        return self._read_float(REG_GROWTH_RATE)
+    def close_session(self, keep_job: bool = False) -> CommandResult:
+        return self._write_and_confirm(
+            REG_PIO_CLOSE, bytes([1 if keep_job else 0]), STOP_COMMAND_TIMEOUT
+        )
 
-    def read_laser_power_mw(self) -> float:
-        return self._read_float(REG_LASER_POWER_MW)
+    def _write_and_confirm_with_heartbeat(
+        self, reg: int, payload: bytes, timeout: float, operation: str | None = None
+    ) -> CommandResult:
+        """Write, then wait for the result while heartbeating, for ops the probe applies on its next reading."""
+        operation = operation or COMMAND_NAMES.get(reg, "complete the requested operation")
+        previous = self.read_command_result()
+        self._write(bytes([reg]) + payload)
+        deadline = monotonic() + timeout
+        last = None
+        while monotonic() < deadline:
+            sleep(0.5)
+            try:
+                self.read_pio_block()
+                last = self.read_command_result()
+            except (OSError, ProbeError):
+                continue
+            if last.sequence != previous.sequence and last.command == reg and last.complete:
+                if last.code != 0:
+                    raise ProbeCommandError(
+                        f"The probe could not {operation}: {describe(last.code)}",
+                        code=last.code,
+                        native_code=last.native_code,
+                    )
+                return last
+        raise ProbeCommandError(f"The probe could not {operation} within {timeout:.0f} seconds.")
 
-    def read_filtered_reflectance(self) -> float:
-        return self._read_float(REG_FILTERED_REFLECTANCE)
+    def reference(self, op: int) -> CommandResult:
+        """Growth-session op: PIO_REF_BEGIN, PIO_REF_END or PIO_REF_CLEAR."""
+        return self._write_and_confirm_with_heartbeat(REG_PIO_REFERENCE, bytes([op]), NEXT_READING_TIMEOUT)
 
-    def read_filtered_calibrated_density(self) -> float:
-        return self._read_float(REG_FILTERED_CALIBRATED_DENSITY)
+    def blank(self, timeout: float = NEXT_READING_TIMEOUT) -> CommandResult:
+        """Take the session experiment's blank."""
+        return self._write_and_confirm_with_heartbeat(REG_PIO_BLANK, bytes([0x01]), timeout)
 
-    def read_filtered_calibrated_growth_rate(self) -> float:
-        return self._read_float(REG_FILTERED_CALIBRATED_GROWTH_RATE)
+    def clear_blank(self) -> CommandResult:
+        # Older firmware takes a blank for any byte written to this register.
+        if not self.supports_experiment_blank():
+            raise ProbeError(
+                "Clearing the TVP blank needs probe firmware 2.4.3 or newer. Update the probe from its dashboard."
+            )
+        return self._write_and_confirm_with_heartbeat(
+            REG_PIO_BLANK, bytes([0x02]), NEXT_READING_TIMEOUT, operation="clear its blank"
+        )
 
-    def read_calibrated_absolute_growth_rate(self) -> float:
-        return self._read_float(REG_CALIBRATED_ABSOLUTE_GROWTH_RATE)
+    def read_pio_block(self) -> PioBlock:
+        """One atomic snapshot of everything the Pioreactor needs. Also a heartbeat."""
+        result, data = self._read(REG_PIO_BLOCK, 30)
+        if result != RESP_OK:
+            raise ProbeError(
+                f"The probe could not provide its Pioreactor readings (support code 0x{result:02X})."
+            )
+        (
+            reading_number,
+            quality,
+            flags,
+            basis,
+            unit,
+            diagnostic,
+            raw_ppm,
+            density,
+            normalized,
+            growth,
+            age_ms,
+        ) = struct.unpack("<IBBBBHffffI", data)
+        return PioBlock(
+            reading_number, quality, flags, basis, unit, diagnostic, raw_ppm, density, normalized, growth, age_ms
+        )
+
+    def read_reference_state(self) -> ReferenceState:
+        result, data = self._read(REG_PIO_REFERENCE_STATE, 13)
+        if result != RESP_OK:
+            raise ProbeError(
+                f"The probe could not report its reference state (support code 0x{result:02X})."
+            )
+        state, experiment_hash, value, done, total = struct.unpack("<BIfHH", data)
+        return ReferenceState(state, experiment_hash, value, done, total)
+
+    def supports_calibration(self) -> bool:
+        caps = self.pio_capabilities()
+        return caps is not None and bool(caps[2] & PIO_FEATURE_CALIBRATION)
+
+    def supports_experiment_blank(self) -> bool:
+        caps = self.pio_capabilities()
+        return caps is not None and bool(caps[2] & PIO_FEATURE_EXPERIMENT_BLANK)
+
+    def stage_calibration(self, name: str, unit: int, points: list[tuple[float, float, float]]) -> None:
+        if not 2 <= len(points) <= PIO_CAL_MAX_POINTS:
+            raise ProbeError(f"A probe calibration needs 2 to {PIO_CAL_MAX_POINTS} points.")
+        label = "".join(c for c in name if 32 <= ord(c) < 127)[:PIO_CAL_NAME_MAX].encode("ascii")
+        self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_BEGIN, unit, len(points)]) + label)
+        for index, (ground_truth, measured, variance) in enumerate(points):
+            self._write_and_confirm(
+                REG_PIO_CAL_STAGE,
+                bytes([PIO_CAL_OP_POINT, index]) + struct.pack("<fff", ground_truth, measured, variance),
+            )
+
+    def stage_uncalibrated(self) -> None:
+        self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_UNCALIBRATED]))
+
+    def clear_staged_calibration(self) -> None:
+        self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_CLEAR]))
+
+    def commit_calibration(self) -> CommandResult:
+        return self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_COMMIT]), STOP_COMMAND_TIMEOUT)
+
+    def measure_standard(self, samples: int) -> tuple[float, float, int]:
+        samples = max(1, min(PIO_CAL_MAX_SAMPLES, samples))
+        self._write_and_confirm(REG_PIO_CAL_MEASURE, bytes([samples]), 20.0 + 16.0 * samples)
+        result, data = self._read(REG_PIO_CAL_MEASUREMENT, 11)
+        if result != RESP_OK:
+            raise ProbeError(f"The probe could not report the measurement (support code 0x{result:02X}).")
+        _phase, _requested, good, mean, variance = struct.unpack("<BBBff", data)
+        return mean, variance, good
+
+    def read_calibration_state(self) -> CalibrationState:
+        result, data = self._read(REG_PIO_CAL_STATE, 34)
+        if result != RESP_OK:
+            raise ProbeError(f"The probe could not report its calibration (support code 0x{result:02X}).")
+        active_id, unit, num_points, bits, fingerprint, last_apply, apply_code = struct.unpack(
+            "<BBBBIBH", data[:11]
+        )
+        raw_name = data[11:34]
+        nul = raw_name.find(0)
+        name = raw_name[: nul if nul >= 0 else len(raw_name)].decode("ascii", "replace")
+        return CalibrationState(
+            active_id, unit, num_points, bool(bits & 1), bool(bits & 2), fingerprint, last_apply, apply_code, name
+        )

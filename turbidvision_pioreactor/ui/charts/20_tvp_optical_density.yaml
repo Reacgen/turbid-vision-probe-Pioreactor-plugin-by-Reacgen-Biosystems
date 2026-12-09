@@ -1,0 +1,14 @@
+---
+chart_key: tvp_optical_density
+data_source: aux_od_readings
+title: TVP Optical Density
+mqtt_topic: [od_reading/aux_od1]
+channels: [1]
+partition_by_sensor: true
+source: app
+payload_key: od
+y_axis_label: Reading
+interpolation: stepAfter
+lookback: parseFloat(config['ui.overview.settings']['raw_od_lookback_hours'])
+fixed_decimals: 3
+down_sample: true

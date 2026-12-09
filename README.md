@@ -1,136 +1,174 @@
 # Turbid Vision Probe for Pioreactor
 
-This plugin connects a Reacgen Biosystems Turbid Vision Probe to Pioreactor as
-one Pioreactor job. It uses Pioreactor's native optical-density,
-normalized-OD, and growth-rate data paths; it does not create replacement
-charts or measurement tables.
+This plugin adds a Reacgen Biosystems Turbid Vision Probe (TVP) to a Pioreactor
+as a second optical-density sensor. The Pioreactor's own OD sensor (Eye-spy)
+keeps doing everything it does today: OD, normalized OD, growth rate, dosing
+and turbidostat all follow it. The TVP is measured alongside it, logged to its
+own table, and drawn on the Pioreactor charts in orange so the two can be
+compared.
 
-The probe performs the optical measurement. When a calibration is active, it
-reports culture density; otherwise, it reports its optical signal. Its optional
-growth model supplies normalized measurements and, when calibrated, growth
-rate. The plugin makes those results behave like native Pioreactor data and
-keeps each experiment's starting measurement consistent across job restarts.
+There is no separate job to start. When OD reading starts, the Pioreactor finds
+the probe on I2C and runs it with the photodiodes. When Growth rate starts,
+the probe captures (or reuses) its reference for the experiment, starts its
+growth model and reports normalized OD and growth rate, as the Pioreactor's own
+growth-rate job does for the Eye-spy. The plugin checks that the probe's growth
+model is running during Growth rate and restarts the probe's growth session if
+it is not. The Pioreactor's **Blank** also blanks the probe.
 
 ```mermaid
 flowchart LR
-    UI[Pioreactor UI] -->|start, stop, configure| Job[Turbid Vision Probe job]
-    Job <-->|control and latest measurements| Probe[Turbid Vision Probe]
-    Job --> Native[Native Pioreactor OD and growth data paths]
-    Native --> Tables[(Native Pioreactor tables)]
-    Native --> Charts[Native OD, Normalized OD, and Growth Rate charts]
-    UI -->|Open probe dashboard| Router[Leader dashboard router]
-    Router --> Proxy[Per-unit dashboard connection]
-    Proxy --> Dashboard[Probe dashboard]
+    OD[OD reading job] -->|photodiodes| Native[Eye-spy OD, growth rate, automations]
+    OD -->|auxiliary device| Probe[Turbid Vision Probe]
+    Probe --> Topics[od_reading/aux_od1..3]
+    Topics --> Table[(aux_od_readings)]
+    Table --> Charts[TVP Optical Density chart and TVP lines on Normalized OD and Implied growth rate]
+    GR[Growth rate job] -.->|start, stop, clear cache| Probe
 ```
 
-For the calibrated and uncalibrated data flows, normalization lifecycle, and
-dashboard routing, see [Integration architecture](docs/INTEGRATION.md).
+For the details of each signal, the reference lifecycle and calibration, see
+[Integration architecture](docs/INTEGRATION.md).
 
 ## Requirements
 
 | Component | Requirement |
 |---|---|
-| Pioreactor | 26.5.2 or newer; tested against upstream 26.8.1 |
-| Probe firmware | 2.2.0 or newer |
-| Hardware | Probe connected to I2C bus 1 at its standard address |
-| Dashboard access | Probe and Pioreactor leader mutually reachable on a trusted private network |
+| Pioreactor | A version with auxiliary OD device support (`od.yaml` `auxiliary`, chart overlays, plugin time-series sources) |
+| Probe firmware | 2.4.4 or newer recommended (per-experiment blank, below-blank error). 2.3 is the minimum to attach; calibrating from the Pioreactor needs 2.4.0 |
+| Hardware | Probe on I2C bus 1 at address `0x69` |
+| Dashboard access | A browser on the same network as the probe |
 
-The wheel has no extra runtime dependencies. It uses libraries already shipped
-with Pioreactor.
+The wheel has no extra runtime dependencies.
 
 ## Installation
 
-Download the release wheel, copy it to the Pioreactor leader, and install it on
-every unit that may use a probe:
+Each [GitHub release](https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems/releases)
+has the plugin's wheel attached. Install it on every unit that has a probe
+from the leader's command line:
 
 ```bash
 pios plugins install turbidvision-pioreactor \
-  --source /path/to/turbidvision_pioreactor-0.1.0-py3-none-any.whl
+  --source https://github.com/reacgen/turbid-vision-probe-Pioreactor-plugin-by-Reacgen-Biosystems/releases/download/v0.6.0/turbidvision_pioreactor-0.6.0-py3-none-any.whl
 ```
 
-For one unit only, run this on that unit:
+Without internet access, download the wheel, copy it to the leader and give
+its path to `--source` instead, or install it from a USB drive on the
+Pioreactor UI's **Plugins** page.
 
-```bash
-pio plugins install turbidvision-pioreactor \
-  --source /path/to/turbidvision_pioreactor-0.1.0-py3-none-any.whl
+For a single unit, run `pio plugins install` with the same arguments on that
+unit.
+
+The installer:
+
+- creates the `aux_od_readings` table and registers the plugin's database
+  writer and chart data source;
+- adds the **TVP Optical Density** chart (shown by default) and the TVP lines
+  on **Normalized optical density** and **Implied growth rate**;
+- adds the **Turbid Vision Probe readings** export;
+- restarts the Pioreactor web server so the new chart data source and
+  calibration protocol load.
+
+No `od.yaml` edit is needed: the probe is detected when OD reading starts.
+To turn detection off on a unit, add `auxiliary: none` to its `od.yaml`.
+
+## What appears in the UI
+
+| Where | TVP data |
+|---|---|
+| **TVP Optical Density** chart | Measured reflectance in ppm. With a calibration active: the probe's unfiltered calibrated density, labelled with the calibration's unit |
+| **Normalized optical density** chart, orange dashed `pio (TVP)` | Filtered TVP value divided by its value at the experiment's reference. Only while Growth rate runs |
+| **Implied growth rate** chart, orange dashed `pio (TVP)` | TVP growth rate in 1/h, relative when uncalibrated. Only while Growth rate runs |
+| Logs | Probe attach, the probe dashboard's address, calibration in use, reference capture or reuse, blank results, and probe diagnostics (errors, such as readings below the blank, at ERROR level) |
+
+Nothing acts on TVP data: dosing, turbidostat and the Pioreactor growth rate
+use the Eye-spy only.
+
+The probe's own dashboard can plot the same values on its Plotting page
+(*Growth Model Normalized* and *Growth Rate μ (relative)*), and its device log
+records them, in Pioreactor mode or not, whenever its growth model runs.
+
+## Calibrating the probe
+
+Use **Calibrations → Turbid Vision Probe calibration using standards** in the
+Pioreactor UI, or `pio calibrations run --device turbidvision`. The protocol
+measures two or more standards of known value (OD600, g/L, FNU or NTU) with
+the probe, fits the curve, saves it under the `turbidvision` device and sends
+it to the probe.
+
+The calibration that is active in the Pioreactor is applied to the probe every
+time OD reading starts. Stop OD reading and stirring before calibrating.
+
+Once a probe has been used with a Pioreactor it is **paired** with that unit.
+While paired, the probe's own dashboard can view and export calibrations but
+refuses to create, edit, select or delete them; use the Pioreactor's
+Calibrations page instead, or unpair the probe under **System** on its
+dashboard. With firmware 2.4.3 the same applies to the probe's blank, initial
+reference and growth model settings, which the Pioreactor manages.
+
+If a reading, or the growth reference, falls outside the range of the active
+calibration's standards, the probe still extrapolates and the Pioreactor log
+shows a warning naming the problem. Add standards covering that range.
+
+## Taking a blank
+
+The Pioreactor's own **Blank** (`pio run od_blank`, with OD reading stopped)
+blanks the Eye-spy and then the probe, and deleting the blank
+(`pio run od_blank delete`) clears both. With firmware 2.4.3 the TVP blank
+follows the same rules as the Eye-spy blank and the TVP reference:
+
+- it is stored per experiment, so a new experiment starts without one;
+- take it before Growth rate first runs in the experiment: once the experiment
+  has a TVP growth reference the TVP blank can be neither taken nor cleared.
+  To change it, start OD reading, clear the growth-rate cache, stop OD reading,
+  then blank (or delete the blank) again;
+- take it on clear medium that reads below the culture: a blank at or above
+  the reference makes the uncalibrated TVP normalized OD and growth rate
+  meaningless;
+- it is not combined with a calibration: with a TVP calibration active, the
+  Eye-spy is still blanked but the TVP blank is refused and logged;
+- it only affects the uncalibrated TVP normalized OD and growth rate.
+
+If the TVP part fails, the Eye-spy blank is kept and the log says why. Delete
+the blank with OD reading stopped: while it runs, OD reading holds the probe and
+the log warns that the TVP blank was not cleared.
+
+## Settings
+
+| Setting | Where | Default |
+|---|---|---|
+| Seconds between TVP reads | `[od_reading.config] auxiliary_seconds_between_readings` | same as the OD reading interval |
+| Probe I2C address | `od.yaml` `auxiliary: {driver: turbidvision, options: {address: 0x69}}` | `0x69` |
+| Show the TVP Optical Density chart | `[ui.overview.charts] tvp_optical_density` | `1` |
+
+The probe measures continuously (about one reading every 0.7 s). Each read
+stores the probe's latest reading, so the read interval sets how often TVP
+points appear; readings in between are not stored.
+
+## Probe dashboard
+
+The probe serves its own dashboard over Wi-Fi. When OD reading starts, and
+again when Growth rate starts, the OD reading log shows its address, for
+example:
+
+```
+Turbid Vision Probe dashboard: http://turbidvision.local or http://192.168.1.42
 ```
 
-The installer adds the job, shared configuration, and dashboard connections.
-It also removes obsolete Turbid Vision charts, tables, exports, and split jobs
-from development versions of the plugin.
+Open either address from a browser on the same network. The `.local` name is
+shared by every probe that has not been renamed, so use the IP address when
+several probes are on one network. If the probe is not on a network, the log
+says so: join the probe's Wi-Fi setup hotspot to connect it.
 
-## Starting the job
+## Operating limits
 
-Use the **Turbid Vision Probe** activity in Pioreactor. Pioreactor 26.8.1 cannot
-display a checkbox for a plugin startup option, so **Advanced** accepts
-`enable_growth_model` as `0` or `1`:
+- One probe per unit.
+- The probe keeps one stored reference and one stored Pioreactor blank.
+  Returning to an earlier experiment captures a new reference and starts
+  without a TVP blank.
+- TVP rows are timestamped when the Pioreactor reads them, up to one read
+  interval after the probe measured.
+- Multi-unit, multi-probe operation is implemented but not yet bench-tested.
 
-- `0`: measure and publish OD only; disable measurement normalization and the
-  probe growth model.
-- `1`: enable measurement normalization and the probe growth model; when a
-  calibration is active, also publish growth rate.
-
-Clicking **Off** beneath the activity uses the configured default. Every start
-applies the selected settings again because they may have been changed through
-the probe dashboard while the Pioreactor job was stopped.
-
-The only runtime value displayed by the plugin is **Turbid Vision Growth Model
-Enabled**.
-
-## Shared configuration
-
-The installer creates these entries in Pioreactor's shared configuration:
-
-```ini
-[turbidvision_probe.config]
-# Seconds between Pioreactor polling the Turbid Vision Probe for its latest measurement. This does not change the probe's measurement rate. Minimum 0.5; default 5.
-interval=5
-# 0 publishes OD only; 1 enables measurement normalization and calibrated growth rate.
-enable_growth_model=0
-```
-
-`interval` controls how often Pioreactor asks for the latest completed
-measurement. The probe measures independently, so a shorter polling interval
-does not make it measure faster. It only reduces the possible delay before
-Pioreactor receives a new result. Valid values are `0.5` seconds or greater;
-there is no maximum interval.
-
-`enable_growth_model` must be `0` or `1`.
-
-## Probe dashboard links
-
-- **Control** for one Pioreactor opens that unit's probe dashboard directly.
-- **Control All Pioreactors** opens a selector showing the dashboard state for
-  all assigned, active units.
-
-Each worker reads dashboard network details from its attached probe. The leader
-automatically uses the probe's `.local` name and falls back to its IP address if
-necessary. It creates a local dashboard connection for each worker, so no
-per-worker address configuration is required.
-
-The probe's Wi-Fi setup hotspot is not available through Pioreactor. If the
-probe has not joined Wi-Fi, the UI asks the user to connect it to a network the
-leader can reach. Measurements can continue through the data cable when the
-dashboard network connection is unavailable.
-
-## Important operating limits
-
-- Do not run Pioreactor's built-in OD job against the same optical workflow at
-  the same time. Only the Turbid Vision Probe job should communicate with the
-  probe.
-- Use a new experiment if the probe calibration state or calibration changes.
-- Dosing automation compatibility is not implemented or claimed.
-- Sensor blanking remains available only through the probe dashboard and is out
-  of scope for this integration.
-- Dashboard connections have no added authentication. Use them only on a
-  trusted private network and never expose them directly to the public internet.
-- Multiworker/multiprobe routing is implemented but still awaiting a physical
-  multi-probe bench test.
-- Stable dashboard ports across leader rebuilds and a more advanced secure
-  remote-access layer are deferred.
-
-See [Troubleshooting](docs/TROUBLESHOOTING.md) for common operator-facing
-conditions.
+See [Troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## Uninstallation
 
@@ -138,8 +176,8 @@ conditions.
 pios plugins uninstall turbidvision-pioreactor
 ```
 
-The uninstall hook removes only this plugin's background services and dashboard
-connections, then restarts the affected Pioreactor web services.
+This removes the chart, overlays and export. The `aux_od_readings` table and
+its data are kept. OD reading then runs the Eye-spy only.
 
 ## License
 
