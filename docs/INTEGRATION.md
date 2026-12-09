@@ -144,7 +144,7 @@ When the probe's status reports an active condition, the plugin reads its
 diagnostic records and logs each new warning or error once, as
 `Turbid Vision Probe diagnostic active: <text> (<code>)` with the recovery
 step, at WARNING or ERROR level to match the probe's severity. Since firmware
-2.4.3 the probe raises `measurement.below_blank` (`0x200E`, error) when its
+2.4.4 the probe raises `measurement.below_blank` (`0x200E`, error) when its
 readings stay below the active blank for 30 s. The text table is in `diagnostics.py`.
 
 ## Probe dashboard address

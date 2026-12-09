@@ -57,7 +57,7 @@ runs only warns that the TVP blank was not cleared: stop OD reading first.
 
 ## TVP readings below the blank, or normalized OD far from 1
 
-With firmware 2.4.3 the log shows an error, `TVP readings have stayed below the
+With firmware 2.4.4 the log shows an error, `TVP readings have stayed below the
 TVP blank` (`0x200E`), after readings stay below the blank for 30 s. The TVP
 blank was taken on a sample that reads at or above the culture, often an empty
 vial or the probe in air. Clear the growth-rate cache and the blank

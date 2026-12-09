@@ -33,7 +33,7 @@ For the details of each signal, the reference lifecycle and calibration, see
 | Component | Requirement |
 |---|---|
 | Pioreactor | A version with auxiliary OD device support (`od.yaml` `auxiliary`, chart overlays, plugin time-series sources) |
-| Probe firmware | 2.4.3 or newer recommended (per-experiment blank). 2.3 is the minimum to attach; calibrating from the Pioreactor needs 2.4.0 |
+| Probe firmware | 2.4.4 or newer recommended (per-experiment blank, below-blank error). 2.3 is the minimum to attach; calibrating from the Pioreactor needs 2.4.0 |
 | Hardware | Probe on I2C bus 1 at address `0x69` |
 | Dashboard access | A browser on the same network as the probe |
 
