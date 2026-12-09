@@ -18,46 +18,54 @@ from pioreactor import structs
 from pioreactor.exc import HardwareNotFoundError
 from pioreactor.utils.timing import current_utc_datetime
 
-from .dashboard_discovery import (
-    I2COwnershipError,
-    ProbeI2CLock,
-    discovery_from_net_info,
-    save_discovery,
-)
+from .calibration import active_pioreactor_calibration, stage_on_probe
 from .diagnostics import describe
 from .odsensorv2 import (
     BASIS_DENSITY,
     BASIS_RELATIVE,
+    CAL_APPLY_DEACTIVATED,
+    CAL_APPLY_FAILED,
+    CAL_APPLY_IMPORTED,
+    CAL_APPLY_SELECTED,
+    CALIBRATION_UNITS,
+    LINK_AP,
+    LINK_STA,
     ODSENSORV2_ADDR,
     PIO_REF_BEGIN,
     PIO_REF_CLEAR,
     PIO_REF_END,
     REFERENCE_READY,
     STATUS_ERROR,
+    I2COwnershipError,
     PioBlock,
     ProbeError,
+    ProbeI2CLock,
     TurbidVisionProbe,
 )
 
 DRIVER_NAME = "turbidvision"
 ANGLE = "180"
-TAKE_BLANK = "take_blank"
 FIRMWARE_REQUIRED = (
     "Turbid Vision Probe firmware with Pioreactor mode (2.3 or newer) is required. "
     "Update the probe from its dashboard."
 )
 REOPEN_INTERVAL = 10.0
+MODEL_OFF_READINGS = 3
 LEGACY_OPTIONS = {"signals", "growth_model"}
 
 
-def _outputs(growth_calibrated: bool) -> dict[str, structs.ODSignal]:
+def _outputs(growth_calibrated: bool, unit: str | None = None) -> dict[str, structs.ODSignal]:
+    first = (
+        structs.ODSignal(name="measured_reflectance", angle=ANGLE, scale="reflectance ppm")
+        if unit is None
+        else structs.ODSignal(name="density", angle=ANGLE, scale=f"density {unit}", calibrated=True)
+    )
     return {
-        "1": structs.ODSignal(name="measured_reflectance", angle=ANGLE, scale="reflectance ppm"),
+        "1": first,
         "2": structs.ODSignal(name="normalized_filtered", angle=ANGLE, scale="normalized"),
         "3": structs.ODSignal(
             name="growth_rate", angle=ANGLE, scale="growth rate 1/h", calibrated=growth_calibrated
         ),
-        "4": structs.ODSignal(name="density", angle=ANGLE, scale="density g/L", calibrated=True),
     }
 
 
@@ -89,6 +97,7 @@ class TurbidVisionODDevice:
         self._lost_since: float | None = None
         self._next_reopen = 0.0
         self._active_diagnostics: set[tuple[int, int]] = set()
+        self._model_off_readings = 0
 
     @property
     def outputs(self) -> Mapping[str, structs.ODSignal]:
@@ -106,12 +115,48 @@ class TurbidVisionODDevice:
         assert self.probe is not None
         if self._running:
             return
+        calibration_staged = self._stage_calibration()
         result = self.probe.open_session(self.unit, experiment_hash(self.experiment))
         self._running = True
         self._last_reading_number = None
         self._lost_since = None
         self.logger.debug(f"Turbid Vision Probe session opened (sequence {result.sequence}).")
         self.logger.info("Turbid Vision Probe measuring in Pioreactor mode.")
+        if calibration_staged:
+            self._report_calibration()
+
+    def _stage_calibration(self) -> bool:
+        assert self.probe is not None
+        try:
+            if not self.probe.supports_calibration():
+                return False
+            stage_on_probe(self.probe, active_pioreactor_calibration())
+            return True
+        except Exception as error:
+            self.logger.warning(f"Could not hand the TVP calibration to the probe: {error}")
+            return False
+
+    def _report_calibration(self) -> None:
+        assert self.probe is not None
+        try:
+            state = self.probe.read_calibration_state()
+        except (OSError, ProbeError) as error:
+            self.logger.debug(f"Could not read the Turbid Vision Probe calibration: {error}")
+            return
+        if state.last_apply == CAL_APPLY_FAILED:
+            self.logger.warning(
+                "The Turbid Vision Probe could not apply the Pioreactor's TVP calibration: "
+                + describe(state.apply_code, with_recovery=True)
+            )
+        elif state.last_apply in (CAL_APPLY_SELECTED, CAL_APPLY_IMPORTED):
+            self.logger.info(f"Turbid Vision Probe switched to calibration `{state.name}`.")
+        elif state.last_apply == CAL_APPLY_DEACTIVATED:
+            self.logger.info("Turbid Vision Probe calibration removed; the probe is uncalibrated.")
+        if state.calibrated:
+            self._outputs = _outputs(growth_calibrated=False, unit=state.unit_label)
+            self.logger.info(f"Turbid Vision Probe using calibration `{state.name}` ({state.unit_label}).")
+        else:
+            self.logger.info("Turbid Vision Probe is uncalibrated.")
 
     def pause(self) -> None:
         if self.probe is not None and self._running:
@@ -153,19 +198,26 @@ class TurbidVisionODDevice:
             self.close()
             raise
         self.probe = probe
-        self._refresh_dashboard_address()
+        self._log_dashboard_address()
 
-    def _refresh_dashboard_address(self) -> None:
-        """While attached, this device owns the bus, so it keeps the dashboard link current."""
+    def _log_dashboard_address(self) -> None:
         assert self.probe is not None
         try:
-            save_discovery(
-                discovery_from_net_info(
-                    self.probe.read_net_info(), unit=self.unit, job_owned_by_pioreactor=True
-                )
+            net = self.probe.read_net_info()
+        except (OSError, ProbeError) as error:
+            self.logger.debug(f"Could not read the Turbid Vision Probe network address: {error}")
+            return
+        if net.link == LINK_STA and net.ipv4:
+            links = [f"http://{net.hostname}.local"] if net.hostname else []
+            links.append(f"http://{net.ipv4}")
+            self.logger.info(f"Turbid Vision Probe dashboard: {' or '.join(links)}")
+        elif net.link == LINK_AP:
+            self.logger.info(
+                "Turbid Vision Probe dashboard is in Wi-Fi setup mode: join the probe's hotspot to "
+                "connect it to your network."
             )
-        except Exception as error:
-            self.logger.debug(f"Could not refresh the Turbid Vision Probe network address: {error}")
+        else:
+            self.logger.info("Turbid Vision Probe dashboard is not on a network: the probe has no Wi-Fi connection.")
 
     # acquisition
 
@@ -187,16 +239,20 @@ class TurbidVisionODDevice:
         if not block.usable:
             return None
 
-        self._outputs = _outputs(growth_calibrated=block.growth_basis == BASIS_DENSITY)
+        calibrated = block.calibrated and math.isfinite(block.density)
+        self._outputs = _outputs(
+            growth_calibrated=block.growth_basis == BASIS_DENSITY,
+            unit=CALIBRATION_UNITS.get(block.calibration_unit, "custom") if calibrated else None,
+        )
         candidates = {
-            "1": block.raw_ppm,
+            "1": block.density if calibrated else block.raw_ppm,
             "2": block.normalized_filtered,
             "3": block.growth_rate,
-            "4": block.absolute_filtered,
         }
         values = {channel: value for channel, value in candidates.items() if math.isfinite(value)}
         if self._growth and math.isfinite(block.growth_rate):
             self._log_basis(block)
+        self._check_growth_model(block)
         if not values:
             return None
         return structs.ODDeviceReadings(timestamp=current_utc_datetime(), values=values)  # type: ignore[arg-type]
@@ -219,6 +275,21 @@ class TurbidVisionODDevice:
         except (OSError, ProbeError) as error:
             self.logger.debug(f"Turbid Vision Probe reconnect failed: {error}")
 
+    def _check_growth_model(self, block: PioBlock) -> None:
+        assert self.probe is not None
+        if not (self._growth and block.growth_active and block.reference_ready) or block.growth_model_live:
+            self._model_off_readings = 0
+            return
+        self._model_off_readings += 1
+        if self._model_off_readings != MODEL_OFF_READINGS:
+            return
+        self.logger.warning("Turbid Vision Probe growth model is not running; restarting its growth session.")
+        try:
+            self.probe.reference(PIO_REF_END)
+            self.probe.reference(PIO_REF_BEGIN)
+        except (OSError, ProbeError) as error:
+            self.logger.warning(f"Turbid Vision Probe could not restart its growth session: {error}")
+
     def _log_basis(self, block: PioBlock) -> None:
         if self._basis_logged == block.growth_basis:
             return
@@ -240,9 +311,8 @@ class TurbidVisionODDevice:
         current = {(r.code, r.native_code) for r in records if r.severity >= 1}
         for record in records:
             if record.severity >= 1 and (record.code, record.native_code) not in self._active_diagnostics:
-                self.logger.warning(
-                    "Turbid Vision Probe diagnostic active: " + describe(record.code, with_recovery=True)
-                )
+                log = self.logger.error if record.severity >= 2 else self.logger.warning
+                log("Turbid Vision Probe diagnostic active: " + describe(record.code, with_recovery=True))
         self._active_diagnostics = current
 
     # growth-rate coupling
@@ -250,8 +320,13 @@ class TurbidVisionODDevice:
     def begin_normalization(self) -> None:
         self._growth = True
         self._basis_logged = None
+        self._model_off_readings = 0
         if self.probe is not None and self._running:
+            self._log_dashboard_address()
+            model_was_live = self.probe.read_pio_block().growth_model_live
             self.probe.reference(PIO_REF_BEGIN)
+            if not model_was_live:
+                self.logger.info("Turbid Vision Probe growth model starts with Growth rate.")
             state = self.probe.read_reference_state()
             if state.state == REFERENCE_READY:
                 self.logger.info("Turbid Vision Probe reusing this experiment's reference.")
@@ -270,18 +345,19 @@ class TurbidVisionODDevice:
             self.probe.reference(PIO_REF_CLEAR)
             self.logger.info("Turbid Vision Probe forgot this experiment's reference.")
 
-    # actions
+    # blank
 
-    def actions(self) -> Mapping[str, str]:
-        return {TAKE_BLANK: "Take TVP blank"}
-
-    def run_action(self, name: str) -> str:
-        if name != TAKE_BLANK:
-            raise ValueError(f"Unknown Turbid Vision Probe action {name!r}.")
+    def take_blank(self) -> str:
         if self.probe is None or not self._running:
             raise ProbeError("The Turbid Vision Probe is not measuring.")
         self.probe.blank()
-        return "Blank stored."
+        return "TVP blank stored for this experiment."
+
+    def clear_blank(self) -> str:
+        if self.probe is None or not self._running:
+            raise ProbeError("The Turbid Vision Probe is not measuring.")
+        self.probe.clear_blank()
+        return "TVP blank cleared for this experiment."
 
 
 def create_turbidvision_od_device(options: Mapping[str, Any], logger) -> TurbidVisionODDevice:

@@ -11,7 +11,7 @@ setup(
     # distribution name and the pioreactor.plugins entry point name have to
     # normalise to the same string or get_plugins() cannot load us at all.
     name="turbidvision-pioreactor",
-    version="0.4.0",
+    version="0.6.0",
     license="MIT",
     license_files=("LICENSE.txt",),
     description="Reacgen Biosystems Turbid Vision Probe support for the Pioreactor.",
@@ -24,13 +24,12 @@ setup(
     package_data={
         "turbidvision_pioreactor": [
             "additional_sql.sql",
+            "additional_config.ini",
             "post_install.sh",
             "pre_uninstall.sh",
-            "lighttpd/*.conf",
-            "sudoers/*",
-            "systemd/*.service",
-            "systemd/*.timer",
-            "ui/jobs/*.yaml",
+            "ui/charts/*.yaml",
+            "ui/chart_overlays/*.yaml",
+            "exportable_datasets/*.yaml",
         ]
     },
     # Deliberately empty. Plugins are installed offline from a USB drive on many

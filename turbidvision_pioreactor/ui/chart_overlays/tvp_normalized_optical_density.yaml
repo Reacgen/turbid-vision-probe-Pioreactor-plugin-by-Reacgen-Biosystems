@@ -1,0 +1,7 @@
+chart_key: normalized_optical_density
+label: TVP
+color: "#D17703"
+data_source: aux_od_readings
+channels: [2]
+mqtt_topic: od_reading/aux_od2
+payload_key: od

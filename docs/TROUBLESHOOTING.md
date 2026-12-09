@@ -1,48 +1,78 @@
 # Troubleshooting
 
-## The activity is missing
+## No TVP data after starting OD reading
 
-Confirm the plugin is installed on the affected worker, then restart the
-Pioreactor web services or reboot the unit. If the activity is still missing,
-reinstall the plugin package on that worker.
+Check the OD reading log. ``Auxiliary OD device `turbidvision` detected and
+attached`` means the probe was found. If it is missing:
 
-## The probe cannot be found
+- confirm the plugin is installed on that unit (`pio plugins list`);
+- check the probe's power and reseat its cable at both ends;
+- check `od.yaml` does not contain `auxiliary: none`;
+- a warning that the probe was found but not attached means its firmware has no
+  Pioreactor mode: update the probe from its dashboard.
 
-Stop any other job or program using the probe, check its power, and reseat its
-data cable at both ends. Only the Turbid Vision Probe job should communicate
-with it. A dashboard refresh may briefly be reading the same connection; wait
-a few seconds and start again.
+## The TVP charts or overlays are missing
 
-## Normalized OD is absent
+The chart can be hidden under the overview chart settings
+(`tvp_optical_density`). If the chart or the orange lines are missing entirely,
+reinstall the plugin on the leader and reload the page.
 
-Normalized OD is produced only when **Turbid Vision Growth Model Enabled** is
-set to `1`. On the first start for an experiment, wait for the probe to capture
-and for Pioreactor to save a valid starting measurement. Review the job log for
-an incomplete starting measurement, an unusable optical measurement, or a
-calibration mismatch.
+## TVP normalized OD and growth rate are absent
 
-## A saved starting value is rejected
+They are produced only while Growth rate runs. On the first start for an
+experiment, the probe captures its reference over about 50 s first. If the log
+shows that the growth reference is outside the range of the active
+calibration, the normalized value can be missing: add standards covering that
+range, or remove the calibration.
 
-The saved starting measurement belongs to one Pioreactor experiment, unit, and
-physical probe. Restore the calibration state and calibration used when it was
-saved, or use a new experiment. The plugin will not combine an older starting
-density with a materially different calibration.
+## A warning says a reading is outside the calibration's range
 
-## A unit dashboard link does not open the probe
+The probe extrapolates beyond its outermost standards. Add standards that cover
+the readings you see, then run the calibration again from the Pioreactor.
 
-Open **Control All Pioreactors** and inspect that unit's dashboard status.
-Confirm that the probe has joined a network reachable by the leader and that
-its reported `.local` name or IP address is reachable from the leader. Correct
-the probe's Wi-Fi or hostname configuration, then refresh the dashboard map.
+## The probe dashboard will not let me change calibrations, the blank or the growth model
 
-The probe's Wi-Fi setup hotspot is intentionally unavailable through the
-Pioreactor dashboard connection. Connect the probe to a network reachable by
-the Pioreactor leader. A dashboard network problem does not by itself prevent
-measurements through the data cable.
+The probe is paired with a Pioreactor, which manages them. Use the Pioreactor
+(Calibrations page, Blank, Growth rate), or unpair the probe under **System** on
+its dashboard.
+
+## A calibration measurement fails with "GPIO busy"
+
+Another process holds stirring, for example a calibration running in another
+terminal. Measure one standard at a time per sensor.
+
+## The TVP part of Blank is refused
+
+The log after **Blank** says why:
+
+- Growth rate is running: stop it first;
+- this experiment already has a TVP growth reference: start OD reading, clear
+  the growth-rate cache, stop OD reading, then blank or delete the blank again
+  (the blank must come before the reference);
+- a TVP calibration is active: a blank is not combined with a calibration, as
+  for the Eye-spy. Remove the TVP calibration if you need a blank.
+
+The Eye-spy blank is kept in every case. Deleting the blank while OD reading
+runs only warns that the TVP blank was not cleared: stop OD reading first.
+
+## TVP readings below the blank, or normalized OD far from 1
+
+With firmware 2.4.3 the log shows an error, `TVP readings have stayed below the
+TVP blank` (`0x200E`), after readings stay below the blank for 30 s. The TVP
+blank was taken on a sample that reads at or above the culture, often an empty
+vial or the probe in air. Clear the growth-rate cache and the blank
+as above, then blank again on clear medium before Growth rate starts.
+
+## The probe dashboard address does not open
+
+Start OD reading and look for `Turbid Vision Probe dashboard:` in its log.
+Open the IP address if the `.local` name does not answer, from a browser on
+the same network as the probe. If the log says the probe is in Wi-Fi setup
+mode or not on a network, connect it to your network from its setup hotspot.
+Dashboard problems do not affect measurements over I2C.
 
 ## Measurements stop unexpectedly
 
-The plugin stops if the probe reports a hardware problem or if another
-interface stops measurement. Read the Pioreactor job log and the probe
-dashboard's active conditions before restarting. This prevents stale
-measurements from entering native Pioreactor tables.
+The OD reading log shows the probe failure once and, when the probe answers
+again, its recovery. Eye-spy readings continue throughout. Check the probe
+dashboard's active conditions if the probe does not recover.

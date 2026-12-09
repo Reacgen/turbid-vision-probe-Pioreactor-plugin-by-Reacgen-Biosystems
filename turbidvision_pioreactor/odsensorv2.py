@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import math
 import struct
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from time import monotonic, sleep
+from typing import Self
 
 from adafruit_bus_device.i2c_device import I2CDevice
 from busio import I2C  # type: ignore
 from pioreactor import hardware
+from pioreactor.paths import get_dot_pioreactor_path
 
 from .diagnostics import describe
 
@@ -53,6 +56,8 @@ REG_PIO_CAPABILITIES = 0x70
 REG_PIO_SESSION_INFO = 0x72
 REG_PIO_BLOCK = 0x73
 REG_PIO_REFERENCE_STATE = 0x77
+REG_PIO_CAL_MEASUREMENT = 0x7B
+REG_PIO_CAL_STATE = 0x7C
 
 # --- Write registers ---
 REG_CONTROL = 0x40
@@ -61,6 +66,8 @@ REG_PIO_HEARTBEAT = 0x74
 REG_PIO_CLOSE = 0x75
 REG_PIO_REFERENCE = 0x76
 REG_PIO_BLANK = 0x78
+REG_PIO_CAL_STAGE = 0x79
+REG_PIO_CAL_MEASURE = 0x7A
 
 # --- Pioreactor mode ---
 PIO_PROTO_MAJOR = 1
@@ -68,6 +75,26 @@ PIO_UNIT_NAME_MAX = 16
 PIO_REF_BEGIN = 1
 PIO_REF_END = 2
 PIO_REF_CLEAR = 3
+PIO_FEATURE_CALIBRATION = 1 << 4
+PIO_FEATURE_EXPERIMENT_BLANK = 1 << 6
+
+PIO_CAL_OP_BEGIN = 1
+PIO_CAL_OP_POINT = 2
+PIO_CAL_OP_UNCALIBRATED = 3
+PIO_CAL_OP_CLEAR = 4
+PIO_CAL_OP_COMMIT = 5
+PIO_CAL_NAME_MAX = 23
+PIO_CAL_MAX_POINTS = 40
+PIO_CAL_MAX_SAMPLES = 30
+
+CAL_APPLY_NONE = 0
+CAL_APPLY_KEPT = 1
+CAL_APPLY_SELECTED = 2
+CAL_APPLY_IMPORTED = 3
+CAL_APPLY_DEACTIVATED = 4
+CAL_APPLY_FAILED = 5
+
+CALIBRATION_UNITS = {0: "g/L", 1: "OD600", 2: "FNU", 3: "NTU"}
 
 # Pioreactor block flags (register 0x73)
 PIO_FLAG_CALIBRATED = 1 << 0
@@ -96,6 +123,8 @@ COMMAND_NAMES = {
     REG_PIO_CLOSE: "end the Pioreactor session",
     REG_PIO_REFERENCE: "update its growth-rate reference",
     REG_PIO_BLANK: "take a blank",
+    REG_PIO_CAL_STAGE: "accept the calibration",
+    REG_PIO_CAL_MEASURE: "measure the standard",
 }
 # --- Status flags (register 0x20). Eight bits, not six. ---
 STATUS_JOB_RUNNING = 1 << 0
@@ -143,8 +172,49 @@ SESSION_OPEN_TIMEOUT = 35.0
 # fresh ambient measurement.
 NEXT_READING_TIMEOUT = 60.0
 
+
 class ProbeError(Exception):
     """The probe answered, but not with what was asked for."""
+
+
+class I2COwnershipError(RuntimeError):
+    """Another process currently owns the Turbid Vision I2C session."""
+
+
+class ProbeI2CLock(AbstractContextManager["ProbeI2CLock"]):
+    """An advisory inter-process lock shared by every process that talks to the probe."""
+
+    def __init__(self, timeout: float = 0.0) -> None:
+        self.timeout = timeout
+        self._handle = None
+
+    def __enter__(self) -> Self:
+        import fcntl
+
+        path = get_dot_pioreactor_path() / "turbidvision_probe_i2c.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = path.open("a+")
+        deadline = monotonic() + self.timeout
+        while True:
+            try:
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    self._handle.close()
+                    self._handle = None
+                    raise I2COwnershipError(
+                        "Another task is communicating with the Turbid Vision Probe."
+                    ) from None
+                sleep(0.05)
+
+    def __exit__(self, *args: object) -> None:
+        if self._handle is not None:
+            import fcntl
+
+            fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+            self._handle.close()
+            self._handle = None
 
 
 class ProbeCommandError(ProbeError):
@@ -228,7 +298,7 @@ class PioBlock:
     calibration_unit: int
     diagnostic_code: int
     raw_ppm: float
-    absolute_filtered: float
+    density: float
     normalized_filtered: float
     growth_rate: float
     age_ms: int
@@ -238,8 +308,24 @@ class PioBlock:
         return bool(self.flags & PIO_FLAG_SESSION_ACTIVE)
 
     @property
+    def calibrated(self) -> bool:
+        return bool(self.flags & PIO_FLAG_CALIBRATED)
+
+    @property
     def job_running(self) -> bool:
         return bool(self.flags & PIO_FLAG_JOB_RUNNING)
+
+    @property
+    def reference_ready(self) -> bool:
+        return bool(self.flags & PIO_FLAG_REFERENCE_READY)
+
+    @property
+    def growth_active(self) -> bool:
+        return bool(self.flags & PIO_FLAG_GROWTH_ACTIVE)
+
+    @property
+    def growth_model_live(self) -> bool:
+        return bool(self.flags & PIO_FLAG_GROWTH_MODEL_LIVE)
 
     @property
     def usable(self) -> bool:
@@ -253,6 +339,28 @@ class ReferenceState:
     value: float
     capture_done: int
     capture_total: int
+
+
+@dataclass
+class CalibrationState:
+    active_id: int
+    unit: int
+    num_points: int
+    usable: bool
+    host_managed: bool
+    fingerprint: int
+    last_apply: int
+    apply_code: int
+    name: str
+
+    @property
+    def calibrated(self) -> bool:
+        return self.active_id != 0xFF and self.usable
+
+    @property
+    def unit_label(self) -> str:
+        return CALIBRATION_UNITS.get(self.unit, "custom")
+
 
 def _i2c_pins() -> tuple[int, int]:
     # Newer Pioreactor releases expose the pins through getters instead of module constants.
@@ -544,8 +652,11 @@ class TurbidVisionProbe:
             REG_PIO_CLOSE, bytes([1 if keep_job else 0]), STOP_COMMAND_TIMEOUT
         )
 
-    def _write_and_confirm_with_heartbeat(self, reg: int, payload: bytes, timeout: float) -> CommandResult:
+    def _write_and_confirm_with_heartbeat(
+        self, reg: int, payload: bytes, timeout: float, operation: str | None = None
+    ) -> CommandResult:
         """Write, then wait for the result while heartbeating, for ops the probe applies on its next reading."""
+        operation = operation or COMMAND_NAMES.get(reg, "complete the requested operation")
         previous = self.read_command_result()
         self._write(bytes([reg]) + payload)
         deadline = monotonic() + timeout
@@ -559,14 +670,12 @@ class TurbidVisionProbe:
                 continue
             if last.sequence != previous.sequence and last.command == reg and last.complete:
                 if last.code != 0:
-                    operation = COMMAND_NAMES.get(reg, "complete the requested operation")
                     raise ProbeCommandError(
                         f"The probe could not {operation}: {describe(last.code)}",
                         code=last.code,
                         native_code=last.native_code,
                     )
                 return last
-        operation = COMMAND_NAMES.get(reg, "complete the requested operation")
         raise ProbeCommandError(f"The probe could not {operation} within {timeout:.0f} seconds.")
 
     def reference(self, op: int) -> CommandResult:
@@ -574,8 +683,18 @@ class TurbidVisionProbe:
         return self._write_and_confirm_with_heartbeat(REG_PIO_REFERENCE, bytes([op]), NEXT_READING_TIMEOUT)
 
     def blank(self, timeout: float = NEXT_READING_TIMEOUT) -> CommandResult:
-        """Take a blank through the session."""
+        """Take the session experiment's blank."""
         return self._write_and_confirm_with_heartbeat(REG_PIO_BLANK, bytes([0x01]), timeout)
+
+    def clear_blank(self) -> CommandResult:
+        # Older firmware takes a blank for any byte written to this register.
+        if not self.supports_experiment_blank():
+            raise ProbeError(
+                "Clearing the TVP blank needs probe firmware 2.4.3 or newer. Update the probe from its dashboard."
+            )
+        return self._write_and_confirm_with_heartbeat(
+            REG_PIO_BLANK, bytes([0x02]), NEXT_READING_TIMEOUT, operation="clear its blank"
+        )
 
     def read_pio_block(self) -> PioBlock:
         """One atomic snapshot of everything the Pioreactor needs. Also a heartbeat."""
@@ -592,13 +711,13 @@ class TurbidVisionProbe:
             unit,
             diagnostic,
             raw_ppm,
-            absolute,
+            density,
             normalized,
             growth,
             age_ms,
         ) = struct.unpack("<IBBBBHffffI", data)
         return PioBlock(
-            reading_number, quality, flags, basis, unit, diagnostic, raw_ppm, absolute, normalized, growth, age_ms
+            reading_number, quality, flags, basis, unit, diagnostic, raw_ppm, density, normalized, growth, age_ms
         )
 
     def read_reference_state(self) -> ReferenceState:
@@ -609,3 +728,54 @@ class TurbidVisionProbe:
             )
         state, experiment_hash, value, done, total = struct.unpack("<BIfHH", data)
         return ReferenceState(state, experiment_hash, value, done, total)
+
+    def supports_calibration(self) -> bool:
+        caps = self.pio_capabilities()
+        return caps is not None and bool(caps[2] & PIO_FEATURE_CALIBRATION)
+
+    def supports_experiment_blank(self) -> bool:
+        caps = self.pio_capabilities()
+        return caps is not None and bool(caps[2] & PIO_FEATURE_EXPERIMENT_BLANK)
+
+    def stage_calibration(self, name: str, unit: int, points: list[tuple[float, float, float]]) -> None:
+        if not 2 <= len(points) <= PIO_CAL_MAX_POINTS:
+            raise ProbeError(f"A probe calibration needs 2 to {PIO_CAL_MAX_POINTS} points.")
+        label = "".join(c for c in name if 32 <= ord(c) < 127)[:PIO_CAL_NAME_MAX].encode("ascii")
+        self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_BEGIN, unit, len(points)]) + label)
+        for index, (ground_truth, measured, variance) in enumerate(points):
+            self._write_and_confirm(
+                REG_PIO_CAL_STAGE,
+                bytes([PIO_CAL_OP_POINT, index]) + struct.pack("<fff", ground_truth, measured, variance),
+            )
+
+    def stage_uncalibrated(self) -> None:
+        self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_UNCALIBRATED]))
+
+    def clear_staged_calibration(self) -> None:
+        self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_CLEAR]))
+
+    def commit_calibration(self) -> CommandResult:
+        return self._write_and_confirm(REG_PIO_CAL_STAGE, bytes([PIO_CAL_OP_COMMIT]), STOP_COMMAND_TIMEOUT)
+
+    def measure_standard(self, samples: int) -> tuple[float, float, int]:
+        samples = max(1, min(PIO_CAL_MAX_SAMPLES, samples))
+        self._write_and_confirm(REG_PIO_CAL_MEASURE, bytes([samples]), 20.0 + 16.0 * samples)
+        result, data = self._read(REG_PIO_CAL_MEASUREMENT, 11)
+        if result != RESP_OK:
+            raise ProbeError(f"The probe could not report the measurement (support code 0x{result:02X}).")
+        _phase, _requested, good, mean, variance = struct.unpack("<BBBff", data)
+        return mean, variance, good
+
+    def read_calibration_state(self) -> CalibrationState:
+        result, data = self._read(REG_PIO_CAL_STATE, 34)
+        if result != RESP_OK:
+            raise ProbeError(f"The probe could not report its calibration (support code 0x{result:02X}).")
+        active_id, unit, num_points, bits, fingerprint, last_apply, apply_code = struct.unpack(
+            "<BBBBIBH", data[:11]
+        )
+        raw_name = data[11:34]
+        nul = raw_name.find(0)
+        name = raw_name[: nul if nul >= 0 else len(raw_name)].decode("ascii", "replace")
+        return CalibrationState(
+            active_id, unit, num_points, bool(bits & 1), bool(bits & 2), fingerprint, last_apply, apply_code, name
+        )
